@@ -67,7 +67,7 @@ jobs:
           sudo chmod +x /usr/local/bin/repo
           repo --version
 
-      - name: Repo init (LineageOS 24.0, depth 1, no darwin)
+      - name: Repo init (LineageOS 24.0, depth 1, partial clone, no darwin)
         shell: bash
         run: |
           set -euo pipefail
@@ -75,7 +75,8 @@ jobs:
           git config --global user.email "ci@remine.local"
           git config --global color.ui false
           repo init -u https://github.com/LineageOS/android.git \
-            -b lineage-24.0 --depth=1 --no-clone-bundle -g default,-darwin
+            -b lineage-24.0 --depth=1 --no-clone-bundle -g default,-darwin \
+            --partial-clone --clone-filter=blob:limit=10m
           mkdir -p .repo/local_manifests
           cp "$GITHUB_WORKSPACE/local_manifests/cereus.xml" .repo/local_manifests/cereus.xml
 
@@ -87,7 +88,14 @@ jobs:
           free -h
           repo sync -c -j4 --no-tags --no-clone-bundle --force-sync
           df -h /
-          free -h
+          du -sh .repo 2>/dev/null || true
+
+      - name: Drop git objects after checkout (build reads working trees)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .repo/project-objects
+          df -h /
 
       - name: Build vendorimage bootimage vbmetaimage
         shell: bash
