@@ -117,6 +117,38 @@ jobs:
           kill "$TEL_PID" 2>/dev/null || true
           df -h / /mnt/src
 
+      - name: Patch vendor variants for libjxl deps (soong analysis fix)
+        working-directory: /mnt/src
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import re, sys
+          targets = [
+              ("external/libjxl/Android.bp", ["libjxl"]),
+              ("external/libhwy/Android.bp", ["libhwy"]),
+              ("external/skia/Android.bp", ["libskia_skcms"]),
+          ]
+          for path, names in targets:
+              src = open(path).read()
+              for name in names:
+                  pat = re.compile(r'(name:\s*"%s",\n)' % re.escape(name))
+                  m = pat.search(src)
+                  if not m:
+                      sys.exit("ERROR: module %s not found in %s" % (name, path))
+                  end = src.find("\n}", m.end())
+                  block = src[m.end():end]
+                  if "vendor_available" in block:
+                      print("already vendor_available:", name)
+                      continue
+                  src = src[:m.end()] + "    vendor_available: true,\n" + src[m.end():]
+                  print("patched vendor_available:", name)
+              open(path, "w").write(src)
+          EOF
+          grep -n -A 2 'name: "libjxl",' external/libjxl/Android.bp | head -n 6
+          grep -n -A 2 'name: "libhwy",' external/libhwy/Android.bp | head -n 6
+          grep -n -A 2 'name: "libskia_skcms",' external/skia/Android.bp | head -n 6
+
       - name: Build vendorimage bootimage vbmetaimage
         working-directory: /mnt/src
         shell: bash
@@ -151,7 +183,7 @@ jobs:
           for f in /mnt/src/sync.log /mnt/src/build.log; do
             if [ -f "$f" ]; then
               echo "=== $f errors ==="
-              grep -n -B 5 -A 10 -E 'error:|FAILED:|fatal:|ninja: build stopped|No space left|Invalid lunch' "$f" | tail -n 150 || true
+              grep -n -B 5 -A 10 -E 'error:|FAILED:|fatal:|ninja: build stopped|No space left|Invalid lunch|missing variant' "$f" | tail -n 150 || true
               echo "=== $f last 80 lines ==="
               tail -n 80 "$f"
             fi
