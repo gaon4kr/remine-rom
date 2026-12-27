@@ -28,6 +28,26 @@ jobs:
           free -h
           nproc
 
+      - name: Add swap for sync and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          SWAPFILE=/swapfile-lto
+          AVAIL_KB=$(df --output=avail -k / | tail -n 1)
+          SWAP_KB=8388608
+          if [ "$AVAIL_KB" -lt 12582912 ]; then
+            SWAP_KB=$(( (AVAIL_KB - 4194304) / 2 ))
+          fi
+          if [ "$SWAP_KB" -lt 1048576 ]; then
+            echo "ERROR: less than 1 GiB of disk left for swap; aborting" >&2
+            exit 1
+          fi
+          sudo fallocate -l "${SWAP_KB}K" "$SWAPFILE"
+          sudo chmod 600 "$SWAPFILE"
+          sudo mkswap "$SWAPFILE"
+          sudo swapon "$SWAPFILE"
+          free -h
+
       - name: Install build dependencies
         shell: bash
         run: |
@@ -47,7 +67,7 @@ jobs:
           sudo chmod +x /usr/local/bin/repo
           repo --version
 
-      - name: Repo init (LineageOS 24.0, depth 1)
+      - name: Repo init (LineageOS 24.0, depth 1, no darwin)
         shell: bash
         run: |
           set -euo pipefail
@@ -55,16 +75,19 @@ jobs:
           git config --global user.email "ci@remine.local"
           git config --global color.ui false
           repo init -u https://github.com/LineageOS/android.git \
-            -b lineage-24.0 --depth=1 --no-clone-bundle
+            -b lineage-24.0 --depth=1 --no-clone-bundle -g default,-darwin
           mkdir -p .repo/local_manifests
           cp "$GITHUB_WORKSPACE/local_manifests/cereus.xml" .repo/local_manifests/cereus.xml
 
-      - name: Repo sync (current branch, no tags)
+      - name: Repo sync (current branch, no tags, 4 jobs)
         shell: bash
         run: |
           set -euo pipefail
-          repo sync -c -j8 --no-tags --no-clone-bundle --force-sync
           df -h /
+          free -h
+          repo sync -c -j4 --no-tags --no-clone-bundle --force-sync
+          df -h /
+          free -h
 
       - name: Build vendorimage bootimage vbmetaimage
         shell: bash
