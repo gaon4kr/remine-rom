@@ -24,7 +24,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL
+            /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL \
+            /opt/hostedtoolcache /usr/lib/jvm /usr/share/doc /usr/share/man
           sudo apt-get clean
           df -h /
           free -h
@@ -50,11 +51,23 @@ jobs:
           sudo swapon "$SWAPFILE"
           free -h
 
-      - name: Install build dependencies
+      - name: Prepare compressed btrfs source volume (fits 146G runner)
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
+          sudo apt-get install -y btrfs-progs
+          sudo truncate -s 130G /src.img
+          sudo mkfs.btrfs -f /src.img
+          sudo mkdir -p /mnt/src
+          sudo mount -o loop,compress=zstd:3 /src.img /mnt/src
+          sudo chown "$USER:$USER" /mnt/src
+          df -h / /mnt/src
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
           sudo apt-get install -y \
             bc bison build-essential ccache curl flex git libelf-dev \
             libncurses-dev libssl-dev unzip zip zlib1g-dev rsync \
@@ -70,6 +83,7 @@ jobs:
           repo --version
 
       - name: Repo init (LineageOS 24.0, depth 1, partial clone, no darwin)
+        working-directory: /mnt/src
         shell: bash
         run: |
           set -euo pipefail
@@ -83,12 +97,13 @@ jobs:
           cp "$GITHUB_WORKSPACE/local_manifests/cereus.xml" .repo/local_manifests/cereus.xml
 
       - name: Repo sync with live telemetry (survives runner death)
+        working-directory: /mnt/src
         shell: bash
         run: |
           set -euo pipefail
           (
             while true; do
-              { date -u; df -h /; free -h; du -sh .repo 2>/dev/null; } > "$GITHUB_WORKSPACE/CI-TELEMETRY.md"
+              { date -u; df -h / /mnt/src; free -h; du -sh /mnt/src/.repo 2>/dev/null; } > "$GITHUB_WORKSPACE/CI-TELEMETRY.md"
               git -C "$GITHUB_WORKSPACE" add -f CI-TELEMETRY.md >/dev/null 2>&1
               git -C "$GITHUB_WORKSPACE" commit -q -m "ci telemetry" >/dev/null 2>&1
               git -C "$GITHUB_WORKSPACE" push -q -f origin HEAD:ci-telemetry >/dev/null 2>&1
@@ -96,26 +111,19 @@ jobs:
             done
           ) &
           TEL_PID=$!
-          df -h /
+          df -h / /mnt/src
           free -h
           repo sync -c -j4 --no-tags --no-clone-bundle --force-sync 2>&1 | tee sync.log
           kill "$TEL_PID" 2>/dev/null || true
-          df -h /
-          du -sh .repo 2>/dev/null || true
-
-      - name: Drop git objects after checkout (build reads working trees)
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf .repo/project-objects
-          df -h /
+          df -h / /mnt/src
 
       - name: Build vendorimage bootimage vbmetaimage
+        working-directory: /mnt/src
         shell: bash
         run: |
           set -euo pipefail
           bash -c 'source build/envsetup.sh && lunch lineage_cereus-userdebug && mka -j4 vendorimage bootimage vbmetaimage' 2>&1 | tee build.log
-          df -h /
+          df -h / /mnt/src
           ls -l out/target/product/cereus/vendor.img \
                 out/target/product/cereus/boot.img \
                 out/target/product/cereus/vbmeta.img
@@ -124,10 +132,10 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          for f in sync.log build.log; do
+          for f in /mnt/src/sync.log /mnt/src/build.log; do
             if [ -f "$f" ]; then
               echo "=== $f errors ==="
-              grep -n -B 5 -A 10 -E 'error:|FAILED:|fatal:|ninja: build stopped' "$f" | tail -n 150 || true
+              grep -n -B 5 -A 10 -E 'error:|FAILED:|fatal:|ninja: build stopped|No space left' "$f" | tail -n 150 || true
               echo "=== $f last 80 lines ==="
               tail -n 80 "$f"
             fi
@@ -140,8 +148,8 @@ jobs:
           name: rom-device-images
           if-no-files-found: warn
           path: |
-            out/target/product/cereus/vendor.img
-            out/target/product/cereus/boot.img
-            out/target/product/cereus/vbmeta.img
-            build.log
-            sync.log
+            /mnt/src/out/target/product/cereus/vendor.img
+            /mnt/src/out/target/product/cereus/boot.img
+            /mnt/src/out/target/product/cereus/vbmeta.img
+            /mnt/src/build.log
+            /mnt/src/sync.log
