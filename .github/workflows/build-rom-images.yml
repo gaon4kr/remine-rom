@@ -117,47 +117,46 @@ jobs:
           kill "$TEL_PID" 2>/dev/null || true
           df -h / /mnt/src
 
-      - name: Patch vendor variants for libjxl dependency chain
+      - name: Self-healing build loop (one sync, auto-fix missing vendor variants)
         working-directory: /mnt/src
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'EOF'
-          import re, sys
-          targets = [
-              ("external/libjxl/Android.bp", ["libjxl"]),
-              ("external/google-highway/Android.bp", ["libhwy"]),
-              ("external/brotli/Android.bp", ["libbrotli"]),
-              ("external/skia/Android.bp", ["libskia_skcms"]),
-          ]
-          for path, names in targets:
+          cat > /mnt/src/autofix.py <<'EOF'
+          import re, subprocess, sys
+          log = open('/mnt/src/build.log', errors='replace').read()
+          deps = sorted(set(re.findall(r'dependency "([^"]+)" of "[^"]+" missing variant:\s*\n\s*os:android,image:vendor', log)))
+          if not deps:
+              sys.exit(0)
+          patched = []
+          for dep in deps:
+              out = subprocess.run(['grep', '-rl', '--include=Android.bp',
+                                    'name: "%s",' % dep,
+                                    'external', 'hardware', 'frameworks', 'vendor',
+                                    'device', 'packages', 'system'],
+                                   capture_output=True, text=True)
+              files = [f for f in out.stdout.splitlines() if f]
+              if not files:
+                  print('AUTOFIX: no Android.bp found for', dep)
+                  continue
+              path = files[0]
               src = open(path).read()
-              for name in names:
-                  pat = re.compile(r'(name:\s*"%s",\n)' % re.escape(name))
-                  m = pat.search(src)
-                  if not m:
-                      sys.exit("ERROR: module %s not found in %s" % (name, path))
-                  end = src.find("\n}", m.end())
-                  block = src[m.end():end]
-                  if "vendor_available" in block:
-                      print("already vendor_available:", name)
-                      continue
-                  src = src[:m.end()] + "    vendor_available: true,\n" + src[m.end():]
-                  print("patched vendor_available:", name)
-              open(path, "w").write(src)
+              m = re.search(r'(name:\s*"%s",\n)' % re.escape(dep), src)
+              if not m:
+                  print('AUTOFIX: name line not found for', dep, 'in', path)
+                  continue
+              end = src.find('\n}', m.end())
+              if 'vendor_available' in src[m.end():end]:
+                  print('AUTOFIX: already vendor_available:', dep)
+                  continue
+              src = src[:m.end()] + '    vendor_available: true,\n' + src[m.end():]
+              open(path, 'w').write(src)
+              patched.append(dep)
+              print('AUTOFIX: patched vendor_available:', dep, 'in', path)
+          sys.exit(0 if patched else 2)
           EOF
-          for pair in "external/libjxl/Android.bp libjxl" "external/google-highway/Android.bp libhwy" "external/brotli/Android.bp libbrotli" "external/skia/Android.bp libskia_skcms"; do
-            set -- $pair
-            grep -A 3 "name: \"$2\"," "$1" | grep -q vendor_available || { echo "ERROR: $2 not vendor_available" >&2; exit 1; }
-          done
-
-      - name: Build vendorimage bootimage vbmetaimage
-        working-directory: /mnt/src
-        shell: bash
-        run: |
-          set -euo pipefail
           bash -c '
-            set -euo pipefail
+            set -uo pipefail
             source build/envsetup.sh
             LUNCHED=""
             for f in build/release/release_configs/*.textproto; do
@@ -180,8 +179,23 @@ jobs:
               exit 1
             fi
             echo "lunched with release: $LUNCHED"
-            mka -j4 vendorimage bootimage vbmetaimage
-          ' 2>&1 | tee build.log
+            for attempt in 1 2 3 4 5 6 7 8; do
+              echo "=== build attempt $attempt ==="
+              if mka -j4 vendorimage bootimage vbmetaimage > build.log 2>&1; then
+                echo "BUILD SUCCESS on attempt $attempt"
+                exit 0
+              fi
+              tail -n 40 build.log
+              python3 /mnt/src/autofix.py
+              rc=$?
+              if [ "$rc" -ne 0 ]; then
+                echo "AUTOFIX found nothing more to patch (rc=$rc); stopping"
+                exit 1
+              fi
+            done
+            echo "ERROR: 8 attempts exhausted" >&2
+            exit 1
+          ' 2>&1 | tee build-loop.log
           df -h / /mnt/src
           ls -l out/target/product/cereus/vendor.img \
                 out/target/product/cereus/boot.img \
@@ -191,10 +205,10 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          for f in /mnt/src/sync.log /mnt/src/build.log; do
+          for f in /mnt/src/sync.log /mnt/src/build.log /mnt/src/build-loop.log; do
             if [ -f "$f" ]; then
               echo "=== $f errors ==="
-              grep -n -B 5 -A 10 -E 'error:|FAILED:|fatal:|ninja: build stopped|No space left|Invalid lunch|missing variant' "$f" | tail -n 150 || true
+              grep -n -B 5 -A 10 -E 'error:|FAILED:|fatal:|ninja: build stopped|No space left|Invalid lunch|missing variant|AUTOFIX' "$f" | tail -n 150 || true
               echo "=== $f last 80 lines ==="
               tail -n 80 "$f"
             fi
@@ -211,4 +225,5 @@ jobs:
             /mnt/src/out/target/product/cereus/boot.img
             /mnt/src/out/target/product/cereus/vbmeta.img
             /mnt/src/build.log
+            /mnt/src/build-loop.log
             /mnt/src/sync.log
