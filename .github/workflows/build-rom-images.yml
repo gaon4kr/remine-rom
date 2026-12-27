@@ -117,7 +117,7 @@ jobs:
           kill "$TEL_PID" 2>/dev/null || true
           df -h / /mnt/src
 
-      - name: Patch vendor variants for libjxl deps (soong analysis fix)
+      - name: Patch vendor variants for libjxl dependency chain
         working-directory: /mnt/src
         shell: bash
         run: |
@@ -126,7 +126,8 @@ jobs:
           import re, sys
           targets = [
               ("external/libjxl/Android.bp", ["libjxl"]),
-              ("external/libhwy/Android.bp", ["libhwy"]),
+              ("external/google-highway/Android.bp", ["libhwy"]),
+              ("external/brotli/Android.bp", ["libbrotli"]),
               ("external/skia/Android.bp", ["libskia_skcms"]),
           ]
           for path, names in targets:
@@ -145,9 +146,10 @@ jobs:
                   print("patched vendor_available:", name)
               open(path, "w").write(src)
           EOF
-          grep -n -A 2 'name: "libjxl",' external/libjxl/Android.bp | head -n 6
-          grep -n -A 2 'name: "libhwy",' external/libhwy/Android.bp | head -n 6
-          grep -n -A 2 'name: "libskia_skcms",' external/skia/Android.bp | head -n 6
+          for pair in "external/libjxl/Android.bp libjxl" "external/google-highway/Android.bp libhwy" "external/brotli/Android.bp libbrotli" "external/skia/Android.bp libskia_skcms"; do
+            set -- $pair
+            grep -A 3 "name: \"$2\"," "$1" | grep -q vendor_available || { echo "ERROR: $2 not vendor_available" >&2; exit 1; }
+          done
 
       - name: Build vendorimage bootimage vbmetaimage
         working-directory: /mnt/src
@@ -158,12 +160,21 @@ jobs:
             set -euo pipefail
             source build/envsetup.sh
             LUNCHED=""
-            for rel in trunk_staging cp2a cp4a bp4a; do
+            for f in build/release/release_configs/*.textproto; do
+              rel=$(basename "$f" .textproto)
               if lunch "lineage_cereus-${rel}-userdebug"; then
                 LUNCHED="${rel}"
                 break
               fi
             done
+            if [ -z "$LUNCHED" ]; then
+              for rel in trunk_staging cp2a cp4a bp4a; do
+                if lunch "lineage_cereus-${rel}-userdebug"; then
+                  LUNCHED="${rel}"
+                  break
+                fi
+              done
+            fi
             if [ -z "$LUNCHED" ]; then
               echo "ERROR: no valid lunch release for lineage_cereus" >&2
               exit 1
