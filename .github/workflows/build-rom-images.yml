@@ -1,0 +1,102 @@
+name: Build ROM device images
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "**"
+    paths-ignore:
+      - "**.md"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout recipes
+        uses: actions/checkout@v4
+
+      - name: Free runner disk and report resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h /
+          free -h
+          nproc
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache curl flex git libelf-dev \
+            libncurses-dev libssl-dev unzip zip zlib1g-dev rsync \
+            python3 python-is-python3 liblz4-tool zstd device-tree-compiler \
+            erofs-utils attr
+
+      - name: Install repo tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo curl -s -o /usr/local/bin/repo https://storage.googleapis.com/git-repo-downloads/repo
+          sudo chmod +x /usr/local/bin/repo
+          repo --version
+
+      - name: Repo init (LineageOS 24.0, depth 1)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global user.name "remine-ci"
+          git config --global user.email "ci@remine.local"
+          git config --global color.ui false
+          repo init -u https://github.com/LineageOS/android.git \
+            -b lineage-24.0 --depth=1 --no-clone-bundle
+          mkdir -p .repo/local_manifests
+          cp "$GITHUB_WORKSPACE/local_manifests/cereus.xml" .repo/local_manifests/cereus.xml
+
+      - name: Repo sync (current branch, no tags)
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo sync -c -j8 --no-tags --no-clone-bundle --force-sync
+          df -h /
+
+      - name: Build vendorimage bootimage vbmetaimage
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -c 'source build/envsetup.sh && lunch lineage_cereus-userdebug && mka -j4 vendorimage bootimage vbmetaimage' 2>&1 | tee build.log
+          df -h /
+          ls -l out/target/product/cereus/vendor.img \
+                out/target/product/cereus/boot.img \
+                out/target/product/cereus/vbmeta.img
+
+      - name: Show build errors
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f build.log ]; then
+            echo "=== errors ==="
+            grep -n -B 5 -A 10 -E 'error:|FAILED:|ninja: build stopped' build.log | tail -n 200 || true
+            echo "=== last 100 lines ==="
+            tail -n 100 build.log
+          else
+            echo "build.log not created; failure before build."
+          fi
+
+      - name: Upload device images
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rom-device-images
+          if-no-files-found: warn
+          path: |
+            out/target/product/cereus/vendor.img
+            out/target/product/cereus/boot.img
+            out/target/product/cereus/vbmeta.img
+            build.log
