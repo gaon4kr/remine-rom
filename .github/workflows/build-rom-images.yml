@@ -80,13 +80,24 @@ jobs:
           mkdir -p .repo/local_manifests
           cp "$GITHUB_WORKSPACE/local_manifests/cereus.xml" .repo/local_manifests/cereus.xml
 
-      - name: Repo sync (current branch, no tags, 4 jobs)
+      - name: Repo sync with live telemetry (survives runner death)
         shell: bash
         run: |
           set -euo pipefail
+          (
+            while true; do
+              { date -u; df -h /; free -h; du -sh .repo 2>/dev/null; } > "$GITHUB_WORKSPACE/CI-TELEMETRY.md"
+              git -C "$GITHUB_WORKSPACE" add -f CI-TELEMETRY.md >/dev/null 2>&1
+              git -C "$GITHUB_WORKSPACE" commit -q -m "ci telemetry" >/dev/null 2>&1
+              git -C "$GITHUB_WORKSPACE" push -q -f origin HEAD:ci-telemetry >/dev/null 2>&1
+              sleep 60
+            done
+          ) &
+          TEL_PID=$!
           df -h /
           free -h
-          repo sync -c -j4 --no-tags --no-clone-bundle --force-sync
+          repo sync -c -j4 --no-tags --no-clone-bundle --force-sync 2>&1 | tee sync.log
+          kill "$TEL_PID" 2>/dev/null || true
           df -h /
           du -sh .repo 2>/dev/null || true
 
@@ -111,14 +122,14 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          if [ -f build.log ]; then
-            echo "=== errors ==="
-            grep -n -B 5 -A 10 -E 'error:|FAILED:|ninja: build stopped' build.log | tail -n 200 || true
-            echo "=== last 100 lines ==="
-            tail -n 100 build.log
-          else
-            echo "build.log not created; failure before build."
-          fi
+          for f in sync.log build.log; do
+            if [ -f "$f" ]; then
+              echo "=== $f errors ==="
+              grep -n -B 5 -A 10 -E 'error:|FAILED:|fatal:|ninja: build stopped' "$f" | tail -n 150 || true
+              echo "=== $f last 80 lines ==="
+              tail -n 80 "$f"
+            fi
+          done
 
       - name: Upload device images
         uses: actions/upload-artifact@v4
@@ -131,3 +142,4 @@ jobs:
             out/target/product/cereus/boot.img
             out/target/product/cereus/vbmeta.img
             build.log
+            sync.log
