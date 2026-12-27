@@ -2,11 +2,6 @@ name: Build ROM device images
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - "**"
-    paths-ignore:
-      - "**.md"
 
 jobs:
   build:
@@ -136,7 +131,51 @@ jobs:
           test -d kernel/xiaomi/mt6765-4.19/arch/arm64/configs || { echo "ERROR: kernel source missing" >&2; exit 1; }
           echo "device trees verified"
 
-      - name: Self-healing build loop (one sync, auto-fix missing vendor variants)
+      - name: Static pre-build checks (fail in seconds, with names)
+        working-directory: /mnt/src
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f build/release/release_configs/trunk_staging.textproto || { echo "ERROR: trunk_staging release config missing" >&2; exit 1; }
+          test -f device/xiaomi/cereus/BoardConfig.mk || { echo "ERROR: BoardConfig.mk missing" >&2; exit 1; }
+          test -f device/xiaomi/cereus/lineage_cereus.mk || { echo "ERROR: lineage_cereus.mk missing" >&2; exit 1; }
+          test -f kernel/xiaomi/mt6765-4.19/arch/arm64/configs/mt6765_defconfig || { echo "ERROR: mt6765_defconfig missing" >&2; exit 1; }
+          test -f kernel/xiaomi/mt6765-4.19/arch/arm64/configs/xiaomi/cereus.config || { echo "ERROR: cereus.config missing" >&2; exit 1; }
+          test -d hardware/mediatek/interfaces || { echo "ERROR: hardware/mediatek interfaces missing" >&2; exit 1; }
+          test -d device/mediatek/sepolicy_vndr || { echo "ERROR: sepolicy_vndr missing" >&2; exit 1; }
+          test -d device/xiaomi/cereus/libshims/camcust || { echo "ERROR: camcust shim dir missing" >&2; exit 1; }
+          test -d hardware/mediatek/libmtkperf_client || { echo "ERROR: libmtkperf_client missing" >&2; exit 1; }
+          echo "static checks passed"
+
+      - name: Pre-seed known vendor-variant patches
+        working-directory: /mnt/src
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import re, sys
+          targets = [
+              ("external/libjxl/Android.bp", ["libjxl"]),
+              ("external/google-highway/Android.bp", ["libhwy"]),
+              ("external/brotli/Android.bp", ["libbrotli"]),
+              ("external/skia/Android.bp", ["libskia_skcms"]),
+          ]
+          for path, names in targets:
+              src = open(path).read()
+              for name in names:
+                  m = re.search(r'(name:\s*"%s",\n)' % re.escape(name), src)
+                  if not m:
+                      sys.exit("ERROR: module %s not found in %s" % (name, path))
+                  end = src.find("\n}", m.end())
+                  if "vendor_available" in src[m.end():end]:
+                      print("already vendor_available:", name)
+                      continue
+                  src = src[:m.end()] + "    vendor_available: true,\n" + src[m.end():]
+                  open(path, "w").write(src)
+                  print("pre-seeded vendor_available:", name)
+          EOF
+
+      - name: Self-healing build loop (auto-fix any further missing vendor variants)
         working-directory: /mnt/src
         shell: bash
         run: |
