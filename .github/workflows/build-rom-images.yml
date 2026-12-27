@@ -95,6 +95,7 @@ jobs:
             --partial-clone --clone-filter=blob:limit=10m
           mkdir -p .repo/local_manifests
           cp "$GITHUB_WORKSPACE/local_manifests/cereus.xml" .repo/local_manifests/cereus.xml
+          cat .repo/local_manifests/cereus.xml
 
       - name: Repo sync with live telemetry (survives runner death)
         working-directory: /mnt/src
@@ -116,6 +117,24 @@ jobs:
           repo sync -c -j4 --no-tags --no-clone-bundle --force-sync 2>&1 | tee sync.log
           kill "$TEL_PID" 2>/dev/null || true
           df -h / /mnt/src
+
+      - name: Verify device trees present (re-sync project-level if missing)
+        working-directory: /mnt/src
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo manifest -o - | grep -E 'cereus|mt6765-4.19|hardware/mediatek|sepolicy_vndr' || true
+          for p in device/xiaomi/cereus vendor/xiaomi/cereus kernel/xiaomi/mt6765-4.19 hardware/mediatek device/mediatek/sepolicy_vndr; do
+            if [ ! -d "$p" ]; then
+              echo "MISSING: $p -> project-level sync"
+              repo sync -c -j4 --no-tags --force-sync "$p"
+            fi
+          done
+          test -f device/xiaomi/cereus/AndroidProducts.mk || { echo "ERROR: device tree still missing" >&2; exit 1; }
+          grep -q lineage_cereus device/xiaomi/cereus/AndroidProducts.mk || { echo "ERROR: product spec missing" >&2; exit 1; }
+          test -d vendor/xiaomi/cereus/proprietary || { echo "ERROR: vendor blobs missing" >&2; exit 1; }
+          test -d kernel/xiaomi/mt6765-4.19/arch/arm64/configs || { echo "ERROR: kernel source missing" >&2; exit 1; }
+          echo "device trees verified"
 
       - name: Self-healing build loop (one sync, auto-fix missing vendor variants)
         working-directory: /mnt/src
@@ -158,27 +177,10 @@ jobs:
           bash -c '
             set -uo pipefail
             source build/envsetup.sh
-            LUNCHED=""
-            for f in build/release/release_configs/*.textproto; do
-              rel=$(basename "$f" .textproto)
-              if lunch "lineage_cereus-${rel}-userdebug"; then
-                LUNCHED="${rel}"
-                break
-              fi
-            done
-            if [ -z "$LUNCHED" ]; then
-              for rel in trunk_staging cp2a cp4a bp4a; do
-                if lunch "lineage_cereus-${rel}-userdebug"; then
-                  LUNCHED="${rel}"
-                  break
-                fi
-              done
-            fi
-            if [ -z "$LUNCHED" ]; then
-              echo "ERROR: no valid lunch release for lineage_cereus" >&2
-              exit 1
-            fi
-            echo "lunched with release: $LUNCHED"
+            export TARGET_PRODUCT=lineage_cereus
+            export TARGET_BUILD_VARIANT=userdebug
+            export TARGET_RELEASE=trunk_staging
+            echo "product=$TARGET_PRODUCT release=$TARGET_RELEASE variant=$TARGET_BUILD_VARIANT"
             for attempt in 1 2 3 4 5 6 7 8; do
               echo "=== build attempt $attempt ==="
               if mka -j4 vendorimage bootimage vbmetaimage > build.log 2>&1; then
@@ -208,7 +210,7 @@ jobs:
           for f in /mnt/src/sync.log /mnt/src/build.log /mnt/src/build-loop.log; do
             if [ -f "$f" ]; then
               echo "=== $f errors ==="
-              grep -n -B 5 -A 10 -E 'error:|FAILED:|fatal:|ninja: build stopped|No space left|Invalid lunch|missing variant|AUTOFIX' "$f" | tail -n 150 || true
+              grep -n -B 5 -A 10 -E 'error:|FAILED:|fatal:|ninja: build stopped|No space left|Invalid lunch|missing variant|AUTOFIX|MISSING|ERROR' "$f" | tail -n 150 || true
               echo "=== $f last 80 lines ==="
               tail -n 80 "$f"
             fi
